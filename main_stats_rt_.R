@@ -32,8 +32,7 @@ library(ggplot2)
 # 2. DATA IMPORT
 ###############################################################
 
-df <- read.csv("~/pCloudDrive/pCloud Sync/Projects/Manuscript_TMS-GKg/data/df_gkg-tms_2.csv")
-
+df <- read.csv("~/pCloud Sync/Obsidian-Vault/Manuscripts/Manuscript_TMS-GKg/data/df_gkg-tms_2.csv")
 
 ###############################################################
 # 3. RT - PREPROCESSING
