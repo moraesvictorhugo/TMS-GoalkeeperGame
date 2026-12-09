@@ -18,9 +18,24 @@ library(patchwork)
 
 CONTEXTS <- c("20", "00")
 
+
 # Include previous error in the model and plot?
 
 INCLUDE_ERROR <- TRUE
+
+
+# Include response finger in the model and plot?
+
+INCLUDE_FINGER <- FALSE
+
+
+# Include interactions between response finger and other factors?
+# TRUE: full factorial model including response finger
+# FALSE: response finger as an additive fixed effect
+# Ignored when INCLUDE_FINGER = FALSE
+
+FINGER_INTERACTIONS <- TRUE
+
 
 # Plot blocks separately?
 # TRUE: separate panels for blocks 2, 4 and 6
@@ -28,9 +43,11 @@ INCLUDE_ERROR <- TRUE
 
 SEPARATE_BLOCKS <- TRUE
 
+
 # Show 95% confidence intervals?
 
 SHOW_CI <- FALSE
+
 
 ###############################################################
 # 1. DATA IMPORT
@@ -96,6 +113,28 @@ df_base <- df %>%
   )
 
 
+# Include response finger when requested
+
+if (INCLUDE_FINGER) {
+
+  df_base <- df_base %>%
+    mutate(
+      response_finger = factor(
+        volunteer_choice,
+        levels = c(0, 1, 2),
+        labels = c("index", "middle", "ring")
+      ),
+
+      # Numeric dummies for uncorrelated random slopes
+      # Index finger is the reference level
+
+      F_middle = as.numeric(response_finger == "middle"),
+      F_ring   = as.numeric(response_finger == "ring")
+    )
+
+}
+
+
 ###############################################################
 # 3. MUSCLE-SPECIFIC PREPROCESSING
 ###############################################################
@@ -123,6 +162,7 @@ prepare_data <- function(data, muscle) {
       trial_in_block
     )
 
+
   # Remove missing previous outcomes only when error is modeled
 
   if (INCLUDE_ERROR) {
@@ -132,6 +172,17 @@ prepare_data <- function(data, muscle) {
 
   }
 
+
+  # Remove missing response fingers only when finger is modeled
+
+  if (INCLUDE_FINGER) {
+
+    data <- data %>%
+      drop_na(response_finger)
+
+  }
+
+
   # Standardize trial position
 
   data <- data %>%
@@ -140,18 +191,41 @@ prepare_data <- function(data, muscle) {
     ) %>%
     droplevels()
 
-  # Check available levels
 
-  stopifnot(
-    nlevels(data$Context) == length(CONTEXTS),
-    nlevels(data$Block_Factor) == 3
-  )
+  # Check available factor levels
+
+  if (nlevels(data$Context) != length(CONTEXTS)) {
+
+    stop(paste(muscle, "- Not all selected contexts are available."))
+
+  }
+
+  if (nlevels(data$Block_Factor) != 3) {
+
+    stop(paste(muscle, "- Not all experimental blocks are available."))
+
+  }
 
   if (INCLUDE_ERROR) {
 
-    stopifnot(nlevels(data$Error_Prev) == 2)
+    if (nlevels(data$Error_Prev) != 2) {
+
+      stop(paste(muscle, "- Previous error has fewer than 2 levels."))
+
+    }
 
   }
+
+  if (INCLUDE_FINGER) {
+
+    if (nlevels(data$response_finger) != 3) {
+
+      stop(paste(muscle, "- Not all response fingers are available."))
+
+    }
+
+  }
+
 
   # Create k-1 context dummies for k context levels
 
@@ -189,21 +263,61 @@ print_counts <- function(data, muscle) {
   cat("Total MEPs:", nrow(data), "\n")
   cat("Participants:", n_distinct(data$volunteer), "\n\n")
 
+
+  # Observations per context
+
   print(table(data$Context))
 
-  if (INCLUDE_ERROR) {
 
-    print(with(
-      data,
-      table(Context, Error_Prev, Block_Factor)
-    ))
+  # Observations per response finger
 
-  } else {
+  if (INCLUDE_FINGER) {
 
-    print(with(
-      data,
-      table(Context, Block_Factor)
-    ))
+    cat("\nMEPs per response finger:\n")
+
+    print(table(data$response_finger))
+
+  }
+
+
+  # Construct frequency table according to active factors
+
+  count_factors <- c(
+    "Context",
+    if (INCLUDE_ERROR) "Error_Prev",
+    if (INCLUDE_FINGER) "response_finger",
+    "Block_Factor"
+  )
+
+  count_formula <- as.formula(
+    paste(
+      "~",
+      paste(count_factors, collapse = " + ")
+    )
+  )
+
+  counts <- xtabs(
+    count_formula,
+    data = data
+  )
+
+  cat("\nMEPs per combination of factors:\n")
+
+  print(counts)
+
+
+  # Warn about empty combinations of factors
+
+  if (any(counts == 0)) {
+
+    warning(
+      paste(
+        muscle,
+        "- Some combinations of factors contain no observations.",
+        "Some interaction effects or EMMs may not be estimable."
+      ),
+      call. = FALSE
+    )
 
   }
 
@@ -218,35 +332,77 @@ print_counts(df_FDS, "FDS")
 # 5. AUTOMATIC MODEL FORMULA
 ###############################################################
 
-# Fixed effects
+# Base factorial structure
 
-if (INCLUDE_ERROR) {
+fixed_factors <- c(
+  "Context",
+  if (INCLUDE_ERROR) "Error_Prev",
+  "Block_Factor"
+)
 
-  fixed_effects <- paste(
-    "Context * Error_Prev * Block_Factor",
-    "+ trial_in_block_z"
-  )
 
-} else {
+# Include response finger in the factorial structure
 
-  fixed_effects <- paste(
-    "Context * Block_Factor",
-    "+ trial_in_block_z"
+if (INCLUDE_FINGER && FINGER_INTERACTIONS) {
+
+  fixed_factors <- c(
+    fixed_factors,
+    "response_finger"
   )
 
 }
 
 
+# Construct factorial fixed effects
+
+fixed_effects <- paste(
+  fixed_factors,
+  collapse = " * "
+)
+
+
+# Include response finger as an additive effect, if requested
+
+if (INCLUDE_FINGER && !FINGER_INTERACTIONS) {
+
+  fixed_effects <- paste(
+    fixed_effects,
+    "+ response_finger"
+  )
+
+}
+
+
+# Include trial position as a covariate
+
+fixed_effects <- paste(
+  fixed_effects,
+  "+ trial_in_block_z"
+)
+
+
 # Context-specific random slopes
 
-context_slopes <- paste0("C_", CONTEXTS[-1])
+context_slopes <- paste0(
+  "C_",
+  CONTEXTS[-1]
+)
 
 
-# Random effects
+# Response finger random slopes
+
+finger_slopes <- c(
+  "F_middle",
+  "F_ring"
+)
+
+
+# Construct random-effects structure
 
 random_slopes <- c(
   context_slopes,
   if (INCLUDE_ERROR) "E_error",
+  if (INCLUDE_FINGER) finger_slopes,
   "B4",
   "B6",
   "trial_in_block_z"
@@ -345,31 +501,51 @@ print(anova_FDS)
 # 8. AUTOMATIC PLOT FORMULA
 ###############################################################
 
+# Define the main plot structure
+
 if (INCLUDE_ERROR) {
 
-  if (SEPARATE_BLOCKS) {
+  # Context represented by lines
+  # Previous outcome represented on the x-axis
 
-    plot_formula <- Context ~ Error_Prev | Block_Factor
-
-  } else {
-
-    plot_formula <- Context ~ Error_Prev
-
-  }
+  plot_terms <- "Context ~ Error_Prev"
 
 } else {
 
-  if (SEPARATE_BLOCKS) {
+  # Context represented on the x-axis
 
-    plot_formula <- ~ Context | Block_Factor
-
-  } else {
-
-    plot_formula <- ~ Context
-
-  }
+  plot_terms <- "~ Context"
 
 }
+
+
+# Define conditioning factors for separate panels
+
+panel_factors <- c(
+  if (INCLUDE_FINGER) "response_finger",
+  if (SEPARATE_BLOCKS) "Block_Factor"
+)
+
+
+# Add conditioning factors to the plot formula
+
+if (length(panel_factors) > 0) {
+
+  plot_terms <- paste(
+    plot_terms,
+    "|",
+    paste(panel_factors, collapse = " * ")
+  )
+
+}
+
+
+plot_formula <- as.formula(plot_terms)
+
+
+cat("\n=== PLOT FORMULA ===\n")
+
+print(plot_formula)
 
 
 ###############################################################
@@ -421,9 +597,44 @@ create_emm_plot <- function(model, muscle) {
   }
 
 
-  # Customize block labels
+  # Finger and block panels
+  # Rows = response fingers
+  # Columns = experimental blocks
 
-  if (SEPARATE_BLOCKS) {
+  if (INCLUDE_FINGER && SEPARATE_BLOCKS) {
+
+    p <- p +
+      facet_grid(
+        rows = vars(response_finger),
+        cols = vars(Block_Factor),
+        labeller = labeller(
+          response_finger = function(x) paste("Finger:", x),
+          Block_Factor = function(x) paste("Block:", x)
+        )
+      )
+
+  }
+
+
+  # Finger panels only
+
+  if (INCLUDE_FINGER && !SEPARATE_BLOCKS) {
+
+    p <- p +
+      facet_wrap(
+        ~ response_finger,
+        nrow = 1,
+        labeller = labeller(
+          response_finger = function(x) paste("Finger:", x)
+        )
+      )
+
+  }
+
+
+  # Block panels only
+
+  if (!INCLUDE_FINGER && SEPARATE_BLOCKS) {
 
     p <- p +
       facet_wrap(
@@ -477,8 +688,9 @@ p_combined <- (p_FDI / p_FDS) +
     heights = c(1, 1)
   ) &
   theme(
-    legend.position = "top"
+    legend.position = if (INCLUDE_ERROR) "top" else "none"
   )
+
 
 print(p_combined)
 
@@ -487,11 +699,22 @@ print(p_combined)
 # 12. SAVE FIGURE (OPTIONAL)
 ###############################################################
 
+# Automatically define figure dimensions
+
+figure_width <- if (
+  INCLUDE_FINGER || SEPARATE_BLOCKS
+) 12 else 6
+
+figure_height <- if (
+  INCLUDE_FINGER && SEPARATE_BLOCKS
+) 16 else 8
+
+
 # ggsave(
 #   filename = "MEP_contexts_FDI_FDS.png",
 #   plot = p_combined,
-#   width = if (SEPARATE_BLOCKS) 12 else 6,
-#   height = 8,
+#   width = figure_width,
+#   height = figure_height,
 #   units = "in",
 #   dpi = 600
 # )
