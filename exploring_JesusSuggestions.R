@@ -1,89 +1,125 @@
-###############################################################
-# Additional analysis for submission
-###############################################################
+# Contagem de trials e dedos nas células da análise de FDI
+library(dplyr)
+library(tidyr)
 
+arquivo <- "~/pCloud Sync/Obsidian-Vault/Manuscripts/Manuscript_TMS-GKg/data/df_gkg-tms_2.csv"
+df <- read.csv(arquivo, check.names = FALSE, colClasses = c(context = "character"))
+contextos <- c("1", "10", "2", "20", "00")
+blocos <- c(2, 4, 6)
 
-###############################################################
-# 1. PACKAGES
-###############################################################
+# Mantém a classificação original para reproduzir as células do manuscrito.
+# A escolha do dedo e o RT não são critérios de exclusão do FDI.
+base_fdi <- df |>
+  filter(type_block == "Pulse", block_info %in% blocos) |>
+  transmute(
+    volunteer, trial, Block_Factor = block_info,
+    ctx = case_when(context == "0" ~ "00", context == "" ~ NA_character_,
+                    TRUE ~ context),
+    Predictability = case_when(
+      ctx %in% c("1", "10") ~ "Unpredictable",
+      ctx %in% c("2", "20", "00") ~ "Predictable"),
+    Error_Prev = factor(last_random_was_error, 0:1, c("Success", "Failure")),
+    Finger = factor(volunteer_choice, 0:2, c("index", "middle", "ring")),
+    sem_RT = is.na(response_time),
+    MEP = MEPpp_FDI_µV,
+    # Motivos mutuamente exclusivos, em ordem de prioridade
+    motivo = case_when(
+      is.na(ctx) ~ "sem_contexto",
+      is.na(Error_Prev) ~ "sem_desfecho",
+      is.na(MEP) ~ "sem_MEP",
+      !is.finite(MEP) | MEP <= 0 ~ "MEP_invalido",
+      TRUE ~ "incluido"),
+    valido = motivo == "incluido"
+  )
 
-if (!require(tidyverse))   install.packages("tidyverse")
-if (!require(lme4))        install.packages("lme4")
-if (!require(lmerTest))    install.packages("lmerTest")
-if (!require(performance)) install.packages("performance")
-if (!require(see))         install.packages("see")
-if (!require(emmeans))     install.packages("emmeans")
-if (!require(effectsize))  install.packages("effectsize")
-if (!require(rstatix))     install.packages("rstatix")
-if (!require(ggplot2))     install.packages("ggplot2")
+stopifnot(nrow(base_fdi) > 0, !anyNA(base_fdi[c("volunteer", "trial")]),
+          !anyDuplicated(base_fdi[c("volunteer", "Block_Factor", "trial")]),
+          all(na.omit(base_fdi$ctx) %in% contextos))
 
-library(tidyverse)
-library(lme4)
-library(lmerTest)
-library(performance)
-library(see)
-library(emmeans)
-library(effectsize)
-library(rstatix)
-library(ggplot2)
+df_FDI <- filter(base_fdi, valido)
+exclusoes <- count(base_fdi, motivo)
+trials_excluidos <- filter(base_fdi, !valido)
 
+# Cada linha do CSV de entrada conta uma vez. Percentuais com denominador
+# zero ficam NA. As frequências de dedos usam só escolhas conhecidas.
+resumo <- function(dados, ...) {
+  dados |>
+    group_by(...) |>
+    summarise(
+      n_total = sum(!is.na(motivo)),
+      n_incluidos = sum(valido, na.rm = TRUE),
+      n_excluidos = n_total - n_incluidos,
+      sem_contexto = sum(motivo == "sem_contexto", na.rm = TRUE),
+      sem_desfecho = sum(motivo == "sem_desfecho", na.rm = TRUE),
+      sem_MEP = sum(motivo == "sem_MEP", na.rm = TRUE),
+      MEP_invalido = sum(motivo == "MEP_invalido", na.rm = TRUE),
+      n_sem_RT = sum(valido & sem_RT, na.rm = TRUE),
+      n_index = sum(valido & Finger == "index", na.rm = TRUE),
+      n_middle = sum(valido & Finger == "middle", na.rm = TRUE),
+      n_ring = sum(valido & Finger == "ring", na.rm = TRUE),
+      .groups = "drop"
+    ) |>
+    mutate(
+      n_dedo = n_index + n_middle + n_ring,
+      n_sem_dedo = n_incluidos - n_dedo,
+      pct_excluidos = 100 * n_excluidos / na_if(n_total, 0L),
+      pct_index = 100 * n_index / na_if(n_dedo, 0L),
+      pct_middle = 100 * n_middle / na_if(n_dedo, 0L),
+      pct_ring = 100 * n_ring / na_if(n_dedo, 0L)
+    )
+}
 
-###############################################################
-# 2. DATA IMPORT
-###############################################################
+por_bloco <- resumo(base_fdi, volunteer, Block_Factor)
+# Ensaios sem contexto ou desfecho só entram na auditoria acima.
+# A grade inclui combinações vazias, sem cruzar contextos com a classe errada.
+grade <- base_fdi |>
+  filter(!is.na(ctx), !is.na(Error_Prev)) |>
+  complete(volunteer = unique(base_fdi$volunteer), Block_Factor = blocos,
+           ctx = contextos, Error_Prev) |>
+  mutate(Predictability = if_else(ctx %in% c("1", "10"),
+                                  "Unpredictable", "Predictable"))
 
-df <- read.csv("~/pCloud Sync/Obsidian-Vault/Manuscripts/Manuscript_TMS-GKg/data/df_gkg-tms_2.csv")
+por_participante_contexto <- resumo(grade, volunteer, Block_Factor,
+                                    Predictability, Error_Prev, ctx)
+por_contexto <- resumo(grade, Block_Factor, Predictability, Error_Prev, ctx)
+por_participante <- resumo(grade, volunteer, Block_Factor, Predictability, Error_Prev)
+por_celula <- resumo(grade, Block_Factor, Predictability, Error_Prev)
+por_condicao <- resumo(grade, Predictability, Error_Prev)
+contagens <- por_contexto |>
+  select(Block_Factor, Predictability, Error_Prev, ctx, n_incluidos) |>
+  pivot_wider(names_from = ctx, values_from = n_incluidos, names_prefix = "ctx_")
+# NA na tabela larga indica combinação estruturalmente impossível.
+stopifnot(sum(por_participante_contexto$n_incluidos) == nrow(df_FDI),
+          sum(por_bloco$n_total) == nrow(base_fdi))
 
-###############################################################
-# 3. DATAFRAME FORMATATION
-###############################################################
-df_FDI <- df %>%
-  filter(type_block == "Pulse") %>%
-  group_by(volunteer, block_info) %>%
-  mutate(trial_in_block = trial - min(trial) + 1) %>%
-  ungroup() %>%
-  select(volunteer, trial, block_info, MEPpp_FDI_µV,
-         context, last_random_was_error, trial_in_block) %>%
-  drop_na() %>%
-  mutate(
-    log_MEP_FDI    = log(MEPpp_FDI_µV),
+# Análise exploratória. Compara as 12 células dentro de cada participante.
+# Um teste global por dedo, com ajuste de Holm entre os três testes.
+testar_dedos <- function(tabela) {
+  longo <- tabela |>
+    mutate(celula = interaction(Block_Factor, Predictability, Error_Prev)) |>
+    select(volunteer, celula, pct_index, pct_middle, pct_ring) |>
+    pivot_longer(starts_with("pct_"), names_to = "dedo", values_to = "pct")
+  stopifnot(!anyNA(longo$pct))
+  longo |>
+    group_by(dedo) |>
+    summarise(teste = list(friedman.test(pct, celula, volunteer)), .groups = "drop") |>
+    transmute(dedo, chi2 = sapply(teste, function(x) x$statistic),
+              gl = sapply(teste, function(x) x$parameter),
+              p = sapply(teste, function(x) x$p.value),
+              p_Holm = p.adjust(p, "holm"))
+}
 
-    Predictability = ifelse(context %in% c(1, 10),
-                            "Unpredictable", "Predictable"),
-    Predictability = factor(Predictability,
-                            levels = c("Predictable", "Unpredictable")),
+testes <- testar_dedos(por_participante)
+# Sensibilidade restrita aos trials com RT registrado
+testes_com_RT <- grade |>
+  mutate(valido = valido & !sem_RT) |>
+  resumo(volunteer, Block_Factor, Predictability, Error_Prev) |>
+  testar_dedos()
 
-    Error_Prev     = factor(last_random_was_error,
-                            levels = c(0, 1),
-                            labels = c("Success", "Failure")),
-
-    Block_Factor   = factor(block_info, levels = c(2, 4, 6)),
-    volunteer      = factor(volunteer),
-
-    # Numeric dummies for uncorrelated random slopes (|| syntax)
-    P_unpred = as.numeric(Predictability == "Unpredictable"),
-    E_error  = as.numeric(Error_Prev == "Failure"),
-    B4       = as.numeric(block_info == 4),
-    B6       = as.numeric(block_info == 6),
-
-    trial_in_block_z = as.numeric(scale(trial_in_block))
-  ) %>%
-  filter(block_info %in% c(2, 4, 6))
-
-##########################################################################
-# 4. Number of trials for each context, participant, block, and exclusions
-##########################################################################
-dat_fdi <- df_FDI %>%
-  mutate(ctx = recode(as.character(context), "0" = "00"),
-         Finger = factor(ifelse(volunteer_choice == 0, "index", "other"),
-                         levels = c("other", "index")))
-
-# trials por célula e contexto (repita agrupando também por volunteer)
-dat_fdi %>%
-  count(Block_Factor, Predictability, Error_Prev, ctx) %>%
-  pivot_wider(names_from = ctx, values_from = n, values_fill = 0)
-
-# % de respostas com o indicador em cada célula
-dat_fdi %>%
-  group_by(Block_Factor, Predictability, Error_Prev) %>%
-  summarise(n = n(), pct_index = 100 * mean(Finger == "index"), .groups = "drop")
+print(exclusoes)
+print(contagens)
+print(select(por_celula, Block_Factor, Predictability, Error_Prev,
+             n_incluidos, n_excluidos, starts_with("pct_")))
+print(testes)
+print(testes_com_RT)
+# No Positron, abra por_participante_contexto para as 480 combinações.

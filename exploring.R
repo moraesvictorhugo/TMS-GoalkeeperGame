@@ -16,7 +16,7 @@ library(patchwork)
 # Select between 2 and 5 contexts
 # Available: "1", "10", "2", "20", "00"
 
-CONTEXTS <- c("20", "00")
+CONTEXTS <- c("2", "10")
 
 
 # Include previous error in the model and plot?
