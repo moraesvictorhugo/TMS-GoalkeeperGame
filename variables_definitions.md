@@ -7,8 +7,8 @@
 | `trial_in_block` | Inteiro | Posição da tentativa dentro do bloco, começando em 1. Calculada com todas as tentativas presentes. |
 | `stochastic_chain` | Inteiro | Evento produzido pelo algoritmo: `0`, `1` ou `2`. |
 | `previous_event` | Inteiro | Evento da tentativa imediatamente anterior no mesmo participante/bloco. Ausente na primeira tentativa do bloco. |
-| `context` | Texto | Contexto original: `"1"`, `"10"`, `"2"`, `"20"` ou `"00"`. O código original `0` é padronizado para `"00"`. |
-| `context_status` | Texto | `formed` quando há contexto; `not_formed` quando ainda não foi formado no começo do bloco. |
+| `context` | Texto | Contexto reconstruído exclusivamente com eventos anteriores do mesmo participante e bloco. Evento anterior `1` ou `2` forma `"1"` ou `"2"`; evento anterior `0` exige também o penúltimo evento para formar `"00"`, `"10"` ou `"20"`. Ausente quando o histórico necessário não está disponível. O evento da tentativa atual não compõe seu próprio contexto. |
+| `context_status` | Texto | `formed` quando o histórico do mesmo participante/bloco permite formar o contexto; `not_formed` quando esse histórico é insuficiente. A primeira tentativa de cada bloco é sempre `not_formed`; a segunda pode formar `"1"` ou `"2"`, mas não os contextos de dois eventos. |
 | `volunteer_choice` | Inteiro | Resposta original do participante: `0`, `1` ou `2`. |
 | `response_finger` | Texto | Dedo correspondente à resposta: `0 = index`, `1 = middle`, `2 = ring`. |
 | `result` | Texto | Resultado da tentativa atual: `correct` se resposta e evento forem iguais; `incorrect` se forem diferentes. |

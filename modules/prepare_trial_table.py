@@ -204,8 +204,28 @@ def prepare_trial_table(source):
             "e stochastic_chain."
         )
 
-    # Preservar os contextos existentes; somente padronizar 0 para "00".
-    df["context"] = df["context"].replace({"0": "00"})
+    # Rebuild context from prior events in the SAME participant and block.
+    # Never reuse the stored context label: it may contain boundary leakage.
+    original_context = df["context"].replace({"0": "00"}).copy()
+    two_events_back = (
+        df.groupby(GROUP, sort=False)["stochastic_chain"]
+        .shift(2)
+        .astype("Int64")
+    )
+    df["context"] = pd.Series(pd.NA, index=df.index, dtype="string")
+
+    # Contexts 1 and 2 need one preceding event. Contexts ending in 0 need two.
+    # The current event is not part of the context assigned to its own trial.
+    df.loc[df["previous_event"].eq(1), "context"] = "1"
+    df.loc[df["previous_event"].eq(2), "context"] = "2"
+    for earlier_event in (0, 1, 2):
+        formed = df["previous_event"].eq(0) & two_events_back.eq(earlier_event)
+        df.loc[formed, "context"] = f"{earlier_event}0"
+
+    context_changed = (
+        original_context.isna().ne(df["context"].isna())
+        | original_context.ne(df["context"]).fillna(False)
+    )
 
     if not df["context"].dropna().isin(
         ["1", "10", "2", "20", "00"]
@@ -358,6 +378,9 @@ def prepare_trial_table(source):
         "output_rows": len(df),
         "participants": df["volunteer"].nunique(),
         "participant_blocks": df.groupby(GROUP).ngroups,
+        "context_labels_different": int(context_changed.sum()),
+        "contexts_formed": int(df["context"].notna().sum()),
+        "contexts_not_formed": int(df["context"].isna().sum()),
         "random_transitions": int(df["is_random_transition"].sum()),
         "error_labels_compared": int(comparison.notna().sum()),
         "error_labels_different": int(comparison.eq(False).sum()),

@@ -62,6 +62,7 @@ print(
             "trial_in_block",
             "stochastic_chain",
             "context",
+            "context_status",
             "is_random_transition",
             "last_random_was_error",
         ]
