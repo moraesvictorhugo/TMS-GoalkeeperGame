@@ -72,4 +72,4 @@ print(
 
 
 # Exportação: descomente quando decidir gerar o arquivo.
-# df_gkg_tms_3.to_csv(OUTPUT_FILE, index=False, encoding="utf-8", na_rep="")
+df_gkg_tms_3.to_csv(OUTPUT_FILE, index=False, encoding="utf-8", na_rep="")
