@@ -1,125 +1,135 @@
-# Contagem de trials e dedos nas células da análise de FDI
 library(dplyr)
 library(tidyr)
 
-arquivo <- "~/pCloud Sync/Obsidian-Vault/Manuscripts/Manuscript_TMS-GKg/data/df_gkg-tms_2.csv"
-df <- read.csv(arquivo, check.names = FALSE, colClasses = c(context = "character"))
-contextos <- c("1", "10", "2", "20", "00")
-blocos <- c(2, 4, 6)
+df <- read.csv("~/pCloud Sync/Obsidian-Vault/Manuscripts/Manuscript_TMS-GKg/data/df_gkg-tms_2.csv")
 
-# Mantém a classificação original para reproduzir as células do manuscrito.
-# A escolha do dedo e o RT não são critérios de exclusão do FDI.
-base_fdi <- df |>
-  filter(type_block == "Pulse", block_info %in% blocos) |>
-  transmute(
-    volunteer, trial, Block_Factor = block_info,
-    ctx = case_when(context == "0" ~ "00", context == "" ~ NA_character_,
-                    TRUE ~ context),
-    Predictability = case_when(
-      ctx %in% c("1", "10") ~ "Unpredictable",
-      ctx %in% c("2", "20", "00") ~ "Predictable"),
-    Error_Prev = factor(last_random_was_error, 0:1, c("Success", "Failure")),
-    Finger = factor(volunteer_choice, 0:2, c("index", "middle", "ring")),
-    sem_RT = is.na(response_time),
-    MEP = MEPpp_FDI_µV,
-    # Motivos mutuamente exclusivos, em ordem de prioridade
-    motivo = case_when(
-      is.na(ctx) ~ "sem_contexto",
-      is.na(Error_Prev) ~ "sem_desfecho",
-      is.na(MEP) ~ "sem_MEP",
-      !is.finite(MEP) | MEP <= 0 ~ "MEP_invalido",
-      TRUE ~ "incluido"),
-    valido = motivo == "incluido"
+###############################################################################
+### Contagem de trials para cada célula de: contexto x bloco x erro e exclusões
+###############################################################################
+
+target_blocks <- c(2, 4, 6)
+
+# Keep a row ID to track which records survived the original preprocessing.
+pulse <- df %>%
+  mutate(source_row = row_number()) %>%
+  filter(type_block == "Pulse") %>%
+  group_by(volunteer, block_info) %>%
+  mutate(trial_in_block = trial - min(trial) + 1) %>%
+  ungroup()
+
+# Reproduce the original preprocessing, including scaling before block filtering.
+fdi_rows <- pulse %>%
+  select(source_row, volunteer, trial, block_info, MEPpp_FDI_µV,
+         context, last_random_was_error, trial_in_block) %>%
+  drop_na() %>%
+  mutate(
+    log_MEP_FDI = log(MEPpp_FDI_µV),
+    Predictability = factor(
+      ifelse(context %in% c(1, 10), "Unpredictable", "Predictable"),
+      levels = c("Predictable", "Unpredictable")
+    ),
+    Error_Prev = factor(last_random_was_error, levels = c(0, 1),
+                        labels = c("Success", "Failure")),
+    Block_Factor = factor(block_info, levels = target_blocks),
+    volunteer = factor(volunteer),
+    P_unpred = as.numeric(Predictability == "Unpredictable"),
+    E_error = as.numeric(Error_Prev == "Failure"),
+    B4 = as.numeric(block_info == 4),
+    B6 = as.numeric(block_info == 6),
+    trial_in_block_z = as.numeric(scale(trial_in_block))
+  ) %>%
+  filter(block_info %in% target_blocks)
+
+df_FDI <- fdi_rows %>% select(-source_row)
+
+# Count exclusions only among Pulse records in the three target blocks.
+# Missing context or Previous-Error remains visible as NA in the table.
+fdi_trial_counts <- pulse %>%
+  filter(block_info %in% target_blocks) %>%
+  mutate(
+    included = source_row %in% fdi_rows$source_row,
+    Block_Factor = factor(block_info, levels = target_blocks),
+    ctx = if_else(as.character(context) == "0", "00", as.character(context)),
+    Error_Prev = factor(last_random_was_error, levels = c(0, 1),
+                        labels = c("Success", "Failure"))
+  ) %>%
+  group_by(volunteer, Block_Factor, ctx, Error_Prev) %>%
+  summarise(
+    n_trials = sum(included),
+    n_excluded = sum(!included),
+    # Code 0 is index; codes 1 and 2 are other fingers.
+    pct_index = if (any(included)) {
+      100 * mean(volunteer_choice[included] == 0)
+    } else {
+      NA_real_
+    },
+    .groups = "drop"
   )
 
-stopifnot(nrow(base_fdi) > 0, !anyNA(base_fdi[c("volunteer", "trial")]),
-          !anyDuplicated(base_fdi[c("volunteer", "Block_Factor", "trial")]),
-          all(na.omit(base_fdi$ctx) %in% contextos))
+stopifnot(sum(fdi_trial_counts$n_trials) == nrow(df_FDI))
 
-df_FDI <- filter(base_fdi, valido)
-exclusoes <- count(base_fdi, motivo)
-trials_excluidos <- filter(base_fdi, !valido)
+print(colSums(fdi_trial_counts[c("n_trials", "n_excluded")]))
 
-# Cada linha do CSV de entrada conta uma vez. Percentuais com denominador
-# zero ficam NA. As frequências de dedos usam só escolhas conhecidas.
-resumo <- function(dados, ...) {
-  dados |>
-    group_by(...) |>
-    summarise(
-      n_total = sum(!is.na(motivo)),
-      n_incluidos = sum(valido, na.rm = TRUE),
-      n_excluidos = n_total - n_incluidos,
-      sem_contexto = sum(motivo == "sem_contexto", na.rm = TRUE),
-      sem_desfecho = sum(motivo == "sem_desfecho", na.rm = TRUE),
-      sem_MEP = sum(motivo == "sem_MEP", na.rm = TRUE),
-      MEP_invalido = sum(motivo == "MEP_invalido", na.rm = TRUE),
-      n_sem_RT = sum(valido & sem_RT, na.rm = TRUE),
-      n_index = sum(valido & Finger == "index", na.rm = TRUE),
-      n_middle = sum(valido & Finger == "middle", na.rm = TRUE),
-      n_ring = sum(valido & Finger == "ring", na.rm = TRUE),
-      .groups = "drop"
-    ) |>
-    mutate(
-      n_dedo = n_index + n_middle + n_ring,
-      n_sem_dedo = n_incluidos - n_dedo,
-      pct_excluidos = 100 * n_excluidos / na_if(n_total, 0L),
-      pct_index = 100 * n_index / na_if(n_dedo, 0L),
-      pct_middle = 100 * n_middle / na_if(n_dedo, 0L),
-      pct_ring = 100 * n_ring / na_if(n_dedo, 0L)
+# Pool counts across volunteers and weight percentages by included trials.
+fdi_condition_totals <- fdi_trial_counts %>%
+  group_by(Block_Factor, ctx, Error_Prev) %>%
+  summarise(
+    pct_index = if (any(n_trials > 0)) {
+      weighted.mean(pct_index[n_trials > 0], n_trials[n_trials > 0])
+    } else {
+      NA_real_
+    },
+    n_trials = sum(n_trials),
+    n_excluded = sum(n_excluded),
+    .groups = "drop"
+  ) %>%
+  mutate(volunteer = "Todos")
+
+fdi_trial_counts_final <- bind_rows(
+  fdi_trial_counts %>% mutate(volunteer = as.character(volunteer)),
+  fdi_condition_totals
+)
+
+View(fdi_trial_counts_final)
+
+# Rebuild Previous-Error before dropping any events within a block.
+fdi_previous_error <- df %>%
+  filter(block_info %in% target_blocks) %>%
+  group_by(volunteer, block_info) %>%
+  arrange(trial, .by_group = TRUE) %>%
+  mutate(
+    previous_event = lag(stochastic_chain),
+    updates_error = previous_event == 1 & stochastic_chain %in% c(0, 2),
+    source_trial = if_else(updates_error, trial, NA, missing = NA),
+    expected_error = if_else(
+      updates_error, as.integer(volunteer_choice != stochastic_chain),
+      NA_integer_
     )
-}
+  ) %>%
+  # The transition trial gets the new label; earlier trials stay unlabeled.
+  fill(source_trial, expected_error, .direction = "down") %>%
+  ungroup() %>%
+  mutate(
+    recorded_error = na_if(as.character(last_random_was_error), ""),
+    mismatch = case_when(
+      is.na(recorded_error) & is.na(expected_error) ~ FALSE,
+      is.na(recorded_error) | is.na(expected_error) ~ TRUE,
+      TRUE ~ recorded_error != as.character(expected_error)
+    )
+  ) %>%
+  select(volunteer, block_info, trial, type_block, context,
+         previous_event, stochastic_chain, volunteer_choice,
+         source_trial, recorded_error, expected_error, mismatch)
 
-por_bloco <- resumo(base_fdi, volunteer, Block_Factor)
-# Ensaios sem contexto ou desfecho só entram na auditoria acima.
-# A grade inclui combinações vazias, sem cruzar contextos com a classe errada.
-grade <- base_fdi |>
-  filter(!is.na(ctx), !is.na(Error_Prev)) |>
-  complete(volunteer = unique(base_fdi$volunteer), Block_Factor = blocos,
-           ctx = contextos, Error_Prev) |>
-  mutate(Predictability = if_else(ctx %in% c("1", "10"),
-                                  "Unpredictable", "Predictable"))
+# Inspect block starts and any disagreements with the stored label.
+fdi_block_start <- fdi_previous_error %>%
+  group_by(volunteer, block_info) %>%
+  slice_head(n = 6) %>%
+  ungroup()
 
-por_participante_contexto <- resumo(grade, volunteer, Block_Factor,
-                                    Predictability, Error_Prev, ctx)
-por_contexto <- resumo(grade, Block_Factor, Predictability, Error_Prev, ctx)
-por_participante <- resumo(grade, volunteer, Block_Factor, Predictability, Error_Prev)
-por_celula <- resumo(grade, Block_Factor, Predictability, Error_Prev)
-por_condicao <- resumo(grade, Predictability, Error_Prev)
-contagens <- por_contexto |>
-  select(Block_Factor, Predictability, Error_Prev, ctx, n_incluidos) |>
-  pivot_wider(names_from = ctx, values_from = n_incluidos, names_prefix = "ctx_")
-# NA na tabela larga indica combinação estruturalmente impossível.
-stopifnot(sum(por_participante_contexto$n_incluidos) == nrow(df_FDI),
-          sum(por_bloco$n_total) == nrow(base_fdi))
+fdi_previous_error_mismatches <- fdi_previous_error %>%
+  filter(mismatch)
 
-# Análise exploratória. Compara as 12 células dentro de cada participante.
-# Um teste global por dedo, com ajuste de Holm entre os três testes.
-testar_dedos <- function(tabela) {
-  longo <- tabela |>
-    mutate(celula = interaction(Block_Factor, Predictability, Error_Prev)) |>
-    select(volunteer, celula, pct_index, pct_middle, pct_ring) |>
-    pivot_longer(starts_with("pct_"), names_to = "dedo", values_to = "pct")
-  stopifnot(!anyNA(longo$pct))
-  longo |>
-    group_by(dedo) |>
-    summarise(teste = list(friedman.test(pct, celula, volunteer)), .groups = "drop") |>
-    transmute(dedo, chi2 = sapply(teste, function(x) x$statistic),
-              gl = sapply(teste, function(x) x$parameter),
-              p = sapply(teste, function(x) x$p.value),
-              p_Holm = p.adjust(p, "holm"))
-}
-
-testes <- testar_dedos(por_participante)
-# Sensibilidade restrita aos trials com RT registrado
-testes_com_RT <- grade |>
-  mutate(valido = valido & !sem_RT) |>
-  resumo(volunteer, Block_Factor, Predictability, Error_Prev) |>
-  testar_dedos()
-
-print(exclusoes)
-print(contagens)
-print(select(por_celula, Block_Factor, Predictability, Error_Prev,
-             n_incluidos, n_excluidos, starts_with("pct_")))
-print(testes)
-print(testes_com_RT)
-# No Positron, abra por_participante_contexto para as 480 combinações.
+###############################################################################
+### Controlar dedo da resposta
+###############################################################################
