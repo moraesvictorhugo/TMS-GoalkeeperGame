@@ -182,6 +182,7 @@ ctrl_index <- lmerControl(
 # - Previous outcome
 # - Experimental block
 # - All two-way and three-way interactions
+# - Standardized within-block trial position
 #
 # Random effects:
 # - Participant-specific intercepts

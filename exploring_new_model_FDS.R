@@ -92,7 +92,7 @@ df_FDS_index <- df_index %>%
     block_info %in% c(2, 4, 6)
   ) %>%
 
-  # Retain index-finger responses only
+  # Retain middle-finger responses only
   filter(volunteer_choice == 1) %>%
 
   # Select variables of interest
@@ -185,6 +185,7 @@ ctrl_index <- lmerControl(
 # - Previous outcome
 # - Experimental block
 # - All two-way and three-way interactions
+# - Standardized within-block trial position
 #
 # Random effects:
 # - Participant-specific intercepts
