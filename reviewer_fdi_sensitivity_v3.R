@@ -1,19 +1,15 @@
-# Independent FDI sensitivity analyses for Reviewers 2 and 3.
-# Input: the corrected df_gkg-tms_3.csv, not any earlier analysis objects.
-# All comments and output labels are in English. Exports remain commented.
-
-packages <- c("dplyr", "tidyr", "lme4", "lmerTest", "emmeans")
-available <- vapply(packages, requireNamespace, logical(1), quietly = TRUE)
-if (!all(available)) {
-  stop("Install the required packages first: ",
-       paste(packages[!available], collapse = ", "))
-}
+# FDI sensitivity analyses for Reviewers 2 and 3.
+# Each model is written explicitly; results are collected in sections 8 and 9.
+# Input: df_gkg-tms_3.csv. Exports remain commented.
 
 library(dplyr)
 library(tidyr)
 library(lme4)
 library(lmerTest)
 library(emmeans)
+
+# Show full model summaries and variance components in addition to the tables.
+show_model_details <- FALSE
 
 # 1. Read and prepare the data -------------------------------------------------
 
@@ -32,19 +28,15 @@ required_columns <- c(
   "context", "last_random_was_error", "last_random_transition_trial",
   "trial_in_block", "volunteer_choice", "stochastic_chain", "result"
 )
-missing_columns <- setdiff(required_columns, names(df))
-if (length(missing_columns)) {
-  stop("Missing columns: ", paste(missing_columns, collapse = ", "))
-}
+# select(all_of(required_columns)) below also checks that the columns exist.
 stopifnot(
   !anyDuplicated(df[c("volunteer", "trial")]),
   all(na.omit(df$context) %in% c("1", "10", "2", "20", "00")),
   all(na.omit(df$last_random_was_error) %in% c(0, 1))
 )
 
-# This sample does NOT require error history: the five-context model below
-# does not contain Error_Prev. Keep those additional trials for that model.
-# Response time and FDS amplitude are never inclusion requirements here.
+# The five-context model does not require error history. Neither sample needs RT
+# or FDS measurements; dat_fdi below additionally requires Error_Prev.
 dat_contexts <- df %>%
   filter(
     type_block == "Pulse",
@@ -55,6 +47,7 @@ dat_contexts <- df %>%
   select(all_of(required_columns)) %>%
   drop_na(volunteer, trial, block_info, MEPpp_FDI_µV, context, trial_in_block) %>%
   mutate(
+    # Factors used in the fixed effects.
     volunteer = factor(volunteer),
     ctx = factor(context, levels = c("1", "10", "2", "20", "00")),
     Block_Factor = factor(block_info, levels = c(2, 4, 6)),
@@ -67,6 +60,7 @@ dat_contexts <- df %>%
       if_else(context %in% c("1", "10"), "Unpredictable", "Predictable"),
       levels = c("Predictable", "Unpredictable")
     ),
+    # Numeric indicators used for uncorrelated random slopes.
     P_unpred = as.numeric(Predictability == "Unpredictable"),
     E_error = as.numeric(Error_Prev == "Failure"),
     B4 = as.numeric(block_info == 4),
@@ -77,8 +71,7 @@ dat_contexts <- df %>%
     C00 = as.numeric(ctx == "00")
   )
 
-# The corrected source already excludes invalid MEPs. Stop rather than silently
-# introduce new exclusions if an unexpected nonpositive/nonfinite value appears.
+# Check the values before taking logs; do not apply new exclusion thresholds.
 stopifnot(
   all(is.finite(dat_contexts$MEPpp_FDI_µV)),
   all(dat_contexts$MEPpp_FDI_µV > 0),
@@ -87,8 +80,7 @@ stopifnot(
 dat_contexts <- dat_contexts %>% mutate(log_y = log(MEPpp_FDI_µV))
 dat_fdi <- dat_contexts %>% drop_na(Error_Prev)
 
-# Freeze centering/scaling at the original error-dependent sample. Subsetting
-# or changing predictability must not change the time covariate or its dummies.
+# Use the same time centering/scaling in every model, based on dat_fdi.
 trial_center <- mean(dat_fdi$trial_in_block)
 trial_scale <- sd(dat_fdi$trial_in_block)
 stopifnot(nrow(dat_fdi) > 0, is.finite(trial_scale), trial_scale > 0)
@@ -109,8 +101,7 @@ context_finger_counts <- dat_fdi %>%
 cat("\n=== CONTEXT BY EXECUTED FINGER AND BLOCK ===\n")
 print(context_finger_counts, n = Inf)
 
-# Distinguish errors on the current trial from the stored random-transition
-# outcome. Do not replace Error_Prev with current-trial correctness.
+# result describes the current response; Error_Prev is the stored transition outcome.
 nonindex_2_10_outcomes <- dat_fdi %>%
   filter(context %in% c("2", "10"), Finger == "other") %>%
   count(ctx, result, name = "n_trials")
@@ -137,8 +128,7 @@ m_original <- lmer(
   data = dat_fdi, REML = TRUE, control = ctrl
 )
 
-# Finger is binary: other = middle/ring (reference), index = indicator.
-# Finger * Block_Factor includes both main effects and their interaction.
+# Adjust for index vs middle/ring, allowing the finger effect to vary by block.
 cat("\n=== FITTING THE FINGER-ADJUSTED MODEL ===\n")
 m_finger <- lmer(
   log_y ~ Predictability * Error_Prev * Block_Factor +
@@ -149,8 +139,7 @@ m_finger <- lmer(
 
 # 4. Sensitivity variant 1: exclude context 10 ----------------------------------
 
-# Keep all executed fingers and the ORIGINAL model formula. This changes only
-# the data subset; it is not an additional finger-adjusted model.
+# Keep all fingers and the original formula; change only the context subset.
 dat_no10 <- dat_fdi %>% filter(context != "10") %>% droplevels()
 cat("\n=== FITTING THE ORIGINAL MODEL WITHOUT CONTEXT 10 ===\n")
 m_no10 <- lmer(
@@ -161,8 +150,7 @@ m_no10 <- lmer(
 
 # 5. Sensitivity variant 2: reclassify context 10 as predictable -----------------
 
-# Only context 1 remains unpredictable. Rebuild P_unpred as well, otherwise the
-# random slope would use a different definition from the fixed factor.
+# Only context 1 remains unpredictable; update both the factor and its dummy.
 dat_10_predictable <- dat_fdi %>%
   mutate(
     Predictability = factor(
@@ -180,8 +168,7 @@ m_10_predictable <- lmer(
 
 # 6. Sensitivity variant 3: context 1 vs 20, non-index responses -----------------
 
-# Context 1 = Unpredictable; context 20 = Predictable, using the original labels.
-# Finger is constant here: do not add its fixed effect or its random slope.
+# Context 1 = Unpredictable; context 20 = Predictable. Finger is constant (other).
 dat_limpo <- dat_fdi %>%
   filter(context %in% c("1", "20"), Finger == "other") %>% droplevels()
 
@@ -207,8 +194,7 @@ print(clean_executed_finger_counts)
 cat("Empty participant-by-predictability-by-error-by-block cells:",
     sum(clean_cell_counts$n_trials == 0), "\n")
 
-# First fit the full original random-effects structure; inspect it before
-# deciding whether the E_error slope should be removed.
+# Fit the full structure before deciding whether to remove the E_error slope.
 cat("\n=== FITTING CONTEXT 1/20 WITH THE E_error RANDOM SLOPE ===\n")
 m_limpo_full <- lmer(
   log_y ~ Predictability * Error_Prev * Block_Factor + trial_in_block_z +
@@ -221,8 +207,7 @@ clean_variance_components <- as.data.frame(VarCorr(m_limpo_full)) %>%
 cat("\n=== FULL CONTEXT 1/20 RANDOM-EFFECT VARIANCES ===\n")
 print(clean_variance_components)
 
-# For these scalar uncorrelated slopes, SD / residual SD is the corresponding
-# theta parameter. Use the same tolerance as isSingular(), not a p-value.
+# For these uncorrelated terms, SD / residual SD is theta. Use the isSingular tolerance.
 # Reference: https://lme4.github.io/lme4/reference/isSingular.html
 remove_error_slope <- isSingular(m_limpo_full, tol = singular_tol) &&
   any(clean_variance_components$var1 == "E_error" &
@@ -230,8 +215,7 @@ remove_error_slope <- isSingular(m_limpo_full, tol = singular_tol) &&
 
 if (remove_error_slope) {
   clean_random_slope_decision <- "Removed only the near-zero E_error random slope."
-  # Write the reduced model explicitly. Do not use update() to edit || terms.
-  # The fixed Error_Prev effect and all its interactions remain in the model.
+  # Remove only the random slope; keep all fixed Error_Prev effects/interactions.
   m_limpo <- lmer(
     log_y ~ Predictability * Error_Prev * Block_Factor + trial_in_block_z +
       (1 + P_unpred + B4 + B6 + trial_in_block_z || volunteer),
@@ -249,10 +233,8 @@ if (isSingular(m_limpo, tol = singular_tol)) {
 
 # 7. Reviewer 3: five separate contexts and executed-finger adjustment -----------
 
-# Replace Predictability with ctx; do not include both definitions together.
-# Follow the requested fixed structure: Error_Prev is NOT included here, so
-# this model can use trials with a formed context but missing error history.
-# Numeric context dummies provide four uncorrelated slopes for the five levels.
+# Replace Predictability with five contexts and omit Error_Prev, as proposed.
+# Use dat_contexts, which also retains trials without error history.
 five_context_cell_counts <- dat_contexts %>%
   count(volunteer, ctx, Finger, Block_Factor, .drop = FALSE, name = "n_trials")
 five_context_totals <- five_context_cell_counts %>%
@@ -269,10 +251,8 @@ m_contexts_full <- lmer(
   data = dat_contexts, REML = TRUE, control = ctrl
 )
 
-# The full five-context structure also reaches a variance boundary in these
-# data: the C2 slope is zero. Keep the full fit for audit and remove ONLY that
-# slope if its estimated SD meets the same documented singularity tolerance.
-# ctx still has five fixed-effect levels, including context 2 and its interactions.
+# Remove C2 only if its random slope is near zero and the full fit is singular.
+# Keep the full fit for inspection; context 2 remains in all fixed effects.
 context_variance_components <- as.data.frame(VarCorr(m_contexts_full)) %>%
   filter(grp != "Residual", is.na(var2)) %>%
   mutate(sd_relative_to_residual = sdcor / sigma(m_contexts_full))
@@ -319,26 +299,35 @@ anova_rows <- list()
 for (model_name in names(models)) {
   fitted_model <- models[[model_name]]
   cat("\n=== MODEL:", model_name, "===\n")
-  print(formula(fitted_model))
-  print(summary(fitted_model))
   anova_tables[[model_name]] <- anova(fitted_model, type = 3, ddf = "Satterthwaite")
   print(anova_tables[[model_name]])
   variance_components[[model_name]] <- as.data.frame(VarCorr(fitted_model))
-  print(VarCorr(fitted_model))
 
+  if (show_model_details) {
+    print(summary(fitted_model))
+    print(VarCorr(fitted_model))
+  }
+
+  # Collect diagnostics separately from the ANOVA results.
   convergence_messages <- fitted_model@optinfo$conv$lme4$messages
-  dropped_terms <- attr(getME(fitted_model, "X"), "col.dropped")
+  dropped_terms <- names(attr(getME(fitted_model, "X"), "col.dropped"))
   vc <- variance_components[[model_name]]
-  near_zero <- vc$var1[vc$grp != "Residual" & is.na(vc$var2) &
-                        vc$sdcor / sigma(fitted_model) < singular_tol]
+  near_zero <- vc$var1[
+    vc$grp != "Residual" & is.na(vc$var2) &
+      vc$sdcor / sigma(fitted_model) < singular_tol
+  ]
+  if (!length(near_zero)) near_zero <- "none"
+  if (!length(convergence_messages)) convergence_messages <- "none"
+  if (!length(dropped_terms)) dropped_terms <- "none"
+
   diagnostic_rows[[model_name]] <- tibble(
     model = model_name,
     n_trials = nobs(fitted_model),
     n_participants = nlevels(model.frame(fitted_model)$volunteer),
     singular = isSingular(fitted_model, tol = singular_tol),
-    near_zero_random_terms = if (length(near_zero)) paste(near_zero, collapse = "; ") else "none",
-    convergence_messages = if (length(convergence_messages)) paste(convergence_messages, collapse = "; ") else "none",
-    dropped_fixed_terms = if (length(dropped_terms)) paste(names(dropped_terms), collapse = "; ") else "none"
+    near_zero_random_terms = paste(near_zero, collapse = "; "),
+    convergence_messages = paste(convergence_messages, collapse = "; "),
+    dropped_fixed_terms = paste(dropped_terms, collapse = "; ")
   )
   aov_table <- as.data.frame(anova_tables[[model_name]])
   anova_rows[[model_name]] <- tibble(
@@ -352,8 +341,7 @@ anova_results <- bind_rows(anova_rows)
 cat("\n=== MODEL DIAGNOSTICS ===\n")
 print(model_diagnostics, n = Inf, width = Inf)
 
-# Different subsets are not nested-model comparisons. Do not compare these
-# REML fits with a likelihood-ratio test or rank them by REML AIC.
+# Do not use REML likelihood-ratio tests/AIC to compare these different subsets.
 if (any(model_diagnostics$singular)) {
   cat("\nFull singular fits are retained and flagged. The only automatic reductions",
       "are the documented near-zero E_error and C2 random slopes.\n")
@@ -365,10 +353,8 @@ if (any(model_diagnostics$dropped_fixed_terms != "none")) {
 
 # 9. Estimated marginal means -------------------------------------------------
 
-# log_y is precomputed, so specify the log transformation explicitly.
-# Back-transformation gives geometric means, not arithmetic means.
-# ANOVAs above use Satterthwaite; EMMs use asymptotic inference, matching the
-# effective large-sample behavior in the earlier scripts.
+# Specify the precomputed log transformation to return geometric means in µV.
+# ANOVAs use Satterthwaite; EMMs use asymptotic inference, as in the earlier scripts.
 predictability_emms <- list()
 predictability_emm_rows <- list()
 for (model_name in c("original", "finger_adjusted", "without_context10",
@@ -387,9 +373,7 @@ for (model_name in c("original", "finger_adjusted", "without_context10",
 }
 predictability_emm_results <- bind_rows(predictability_emm_rows)
 
-# Requested five-context EMMs, separately within each block. Averaging over
-# Finger uses equal weights (50% index, 50% other), not observed proportions.
-# Also retain finger-specific EMMs to make that standardization transparent.
+# Five-context means use 50% index / 50% other, with a second table by finger.
 # Reference: https://rvlenth.github.io/emmeans/articles/messy-data.html
 emm_contexts <- emmeans(
   m_contexts, ~ ctx | Block_Factor,
@@ -412,15 +396,8 @@ print(context_pairs)
 
 # 10. Interpretation limits ---------------------------------------------------
 
-# Executed finger is measured after the pulse. It is a proxy for preparation,
-# not a randomized covariate or a direct measure of the pre-pulse motor plan.
-# Restricting to non-index responses does not establish that FDI is inactive.
-# Middle and ring responses are pooled as 'other'; their proportions differ
-# strongly between contexts 1 and 20 (see clean_executed_finger_counts).
-# Under the approved current-inclusive coding, Error_Prev refers to the current
-# transition in context 1 and an earlier transition in context 20. The clean
-# comparison therefore does not isolate prior error at a common temporal lag.
-# Neither finger adjustment nor EMM averaging removes these interpretation limits.
+# Finger is a post-pulse proxy, and 'other' pools middle/ring responses.
+# Error_Prev uses the current transition in context 1 and an earlier one in 20.
 
 cat("\nINTERPRETATION NOTES:\n",
     "- Executed finger is a post-pulse proxy for preparation.\n",
