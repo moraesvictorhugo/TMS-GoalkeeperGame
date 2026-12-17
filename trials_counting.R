@@ -104,7 +104,7 @@ condition_totals <- trial_counts %>%
     n_excluded = sum(n_excluded),
     .groups = "drop"
   ) %>%
-  mutate(volunteer = "Todos")
+  mutate(volunteer = "All")
 
 trial_counts_final <- bind_rows(
   trial_counts %>% mutate(volunteer = as.character(volunteer)),
