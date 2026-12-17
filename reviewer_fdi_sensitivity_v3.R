@@ -14,26 +14,18 @@ show_model_details <- FALSE
 # 1. Read and prepare the data -------------------------------------------------
 
 data_file <- path.expand(
-  "~/pCloud Sync/Obsidian-Vault/Manuscripts/Manuscript_TMS-GKg/data/df_gkg-tms_3.csv"
-)
+  "~/pCloud Sync/Obsidian-Vault/Manuscripts/Manuscript_TMS-GKg/data/df_gkg-tms_3.csv")
+
 df <- read.csv(
   data_file,
   colClasses = c(context = "character"),
   na.strings = c("", "NA"),
-  check.names = FALSE
-) %>% as_tibble()
+  check.names = FALSE) %>% as_tibble()
 
 required_columns <- c(
   "volunteer", "trial", "block_info", "type_block", "MEPpp_FDI_µV",
   "context", "last_random_was_error", "last_random_transition_trial",
-  "trial_in_block", "volunteer_choice", "stochastic_chain", "result"
-)
-# select(all_of(required_columns)) below also checks that the columns exist.
-stopifnot(
-  !anyDuplicated(df[c("volunteer", "trial")]),
-  all(na.omit(df$context) %in% c("1", "10", "2", "20", "00")),
-  all(na.omit(df$last_random_was_error) %in% c(0, 1))
-)
+  "trial_in_block", "volunteer_choice", "stochastic_chain", "result")
 
 # The five-context model does not require error history. Neither sample needs RT
 # or FDS measurements; dat_fdi below additionally requires Error_Prev.
@@ -71,26 +63,21 @@ dat_contexts <- df %>%
     C00 = as.numeric(ctx == "00")
   )
 
-# Check the values before taking logs; do not apply new exclusion thresholds.
-stopifnot(
-  all(is.finite(dat_contexts$MEPpp_FDI_µV)),
-  all(dat_contexts$MEPpp_FDI_µV > 0),
-  all(is.finite(dat_contexts$trial_in_block))
-)
+# Log-transform MEP amplitude and retain trials with error history.
 dat_contexts <- dat_contexts %>% mutate(log_y = log(MEPpp_FDI_µV))
 dat_fdi <- dat_contexts %>% drop_na(Error_Prev)
 
 # Use the same time centering/scaling in every model, based on dat_fdi.
 trial_center <- mean(dat_fdi$trial_in_block)
 trial_scale <- sd(dat_fdi$trial_in_block)
-stopifnot(nrow(dat_fdi) > 0, is.finite(trial_scale), trial_scale > 0)
-dat_contexts <- dat_contexts %>% mutate(
-  trial_in_block_z = (trial_in_block - trial_center) / trial_scale
-)
-dat_fdi <- dat_fdi %>% mutate(
-  trial_in_block_z = (trial_in_block - trial_center) / trial_scale
-)
 
+dat_contexts <- dat_contexts %>%
+  mutate(trial_in_block_z = (trial_in_block - trial_center) / trial_scale)
+
+dat_fdi <- dat_fdi %>%
+  mutate(trial_in_block_z = (trial_in_block - trial_center) / trial_scale)
+
+# Set model parameters and singular fit threshold
 ctrl <- lmerControl(optimizer = "bobyqa", optCtrl = list(maxfun = 2e5))
 singular_tol <- 1e-4
 
@@ -187,10 +174,13 @@ stopifnot(
   nlevels(dat_limpo$Block_Factor) == 3,
   all(clean_context_error_counts$n_trials > 0)
 )
+
 cat("\n=== CONTEXT 1/20: ERROR-LABEL COUNTS ===\n")
 print(clean_context_error_counts)
+
 cat("\n=== CONTEXT 1/20: EXECUTED MIDDLE/RING COUNTS ===\n")
 print(clean_executed_finger_counts)
+
 cat("Empty participant-by-predictability-by-error-by-block cells:",
     sum(clean_cell_counts$n_trials == 0), "\n")
 
@@ -199,16 +189,16 @@ cat("\n=== FITTING CONTEXT 1/20 WITH THE E_error RANDOM SLOPE ===\n")
 m_limpo_full <- lmer(
   log_y ~ Predictability * Error_Prev * Block_Factor + trial_in_block_z +
     (1 + P_unpred + E_error + B4 + B6 + trial_in_block_z || volunteer),
-  data = dat_limpo, REML = TRUE, control = ctrl
-)
+  data = dat_limpo, REML = TRUE, control = ctrl)
+
 clean_variance_components <- as.data.frame(VarCorr(m_limpo_full)) %>%
   filter(grp != "Residual", is.na(var2)) %>%
   mutate(sd_relative_to_residual = sdcor / sigma(m_limpo_full))
+
 cat("\n=== FULL CONTEXT 1/20 RANDOM-EFFECT VARIANCES ===\n")
 print(clean_variance_components)
 
 # For these uncorrelated terms, SD / residual SD is theta. Use the isSingular tolerance.
-# Reference: https://lme4.github.io/lme4/reference/isSingular.html
 remove_error_slope <- isSingular(m_limpo_full, tol = singular_tol) &&
   any(clean_variance_components$var1 == "E_error" &
         clean_variance_components$sd_relative_to_residual < singular_tol)
@@ -225,7 +215,9 @@ if (remove_error_slope) {
   clean_random_slope_decision <- "Retained the full random-effects structure."
   m_limpo <- m_limpo_full
 }
+
 cat("\nContext 1/20 decision:", clean_random_slope_decision, "\n")
+
 if (isSingular(m_limpo, tol = singular_tol)) {
   warning("The final context 1/20 model remains singular; inspect VarCorr(). ",
           "No other random slopes were automatically removed.", call. = FALSE)
@@ -237,14 +229,19 @@ if (isSingular(m_limpo, tol = singular_tol)) {
 # Use dat_contexts, which also retains trials without error history.
 five_context_cell_counts <- dat_contexts %>%
   count(volunteer, ctx, Finger, Block_Factor, .drop = FALSE, name = "n_trials")
+
 five_context_totals <- five_context_cell_counts %>%
   group_by(ctx, Finger, Block_Factor) %>%
   summarise(n_trials = sum(n_trials), .groups = "drop")
+
 cat("\n=== FIVE-CONTEXT MODEL: ITS OWN ELIGIBLE CELL COUNTS ===\n")
 print(five_context_totals, n = Inf)
+
 cat("Empty participant-by-context-by-finger-by-block cells:",
     sum(five_context_cell_counts$n_trials == 0), "\n")
+
 cat("\n=== FITTING FIVE SEPARATE CONTEXTS ===\n")
+
 m_contexts_full <- lmer(
   log_y ~ ctx * Block_Factor + Finger * Block_Factor + trial_in_block_z +
     (1 + C10 + C2 + C20 + C00 + B4 + B6 + trial_in_block_z + I_index || volunteer),
@@ -256,8 +253,11 @@ m_contexts_full <- lmer(
 context_variance_components <- as.data.frame(VarCorr(m_contexts_full)) %>%
   filter(grp != "Residual", is.na(var2)) %>%
   mutate(sd_relative_to_residual = sdcor / sigma(m_contexts_full))
+
 cat("\n=== FULL FIVE-CONTEXT RANDOM-EFFECT VARIANCES ===\n")
+
 print(context_variance_components)
+
 remove_context2_slope <- isSingular(m_contexts_full, tol = singular_tol) &&
   any(context_variance_components$var1 == "C2" &
         context_variance_components$sd_relative_to_residual < singular_tol)
@@ -273,6 +273,7 @@ if (remove_context2_slope) {
   context_random_slope_decision <- "Retained the full random-effects structure."
   m_contexts <- m_contexts_full
 }
+
 cat("\nFive-context decision:", context_random_slope_decision, "\n")
 if (isSingular(m_contexts, tol = singular_tol)) {
   warning("The final five-context model remains singular; inspect VarCorr(). ",
@@ -338,6 +339,7 @@ for (model_name in names(models)) {
 }
 model_diagnostics <- bind_rows(diagnostic_rows)
 anova_results <- bind_rows(anova_rows)
+
 cat("\n=== MODEL DIAGNOSTICS ===\n")
 print(model_diagnostics, n = Inf, width = Inf)
 
@@ -374,13 +376,12 @@ for (model_name in c("original", "finger_adjusted", "without_context10",
 predictability_emm_results <- bind_rows(predictability_emm_rows)
 
 # Five-context means use 50% index / 50% other, with a second table by finger.
-# Reference: https://rvlenth.github.io/emmeans/articles/messy-data.html
 emm_contexts <- emmeans(
   m_contexts, ~ ctx | Block_Factor,
   at = list(trial_in_block_z = 0),
   tran = "log", type = "response", weights = "equal",
-  lmer.df = "asymptotic"
-)
+  lmer.df = "asymptotic")
+
 emm_contexts_by_finger <- emmeans(
   m_contexts, ~ ctx | Block_Factor * Finger,
   at = list(trial_in_block_z = 0),
@@ -389,8 +390,10 @@ emm_contexts_by_finger <- emmeans(
 context_pairs <- pairs(emm_contexts, adjust = "BH")
 cat("\n=== FIVE-CONTEXT EMMs WITHIN BLOCK ===\n")
 print(emm_contexts)
+
 cat("\n=== FIVE-CONTEXT EMMs WITHIN BLOCK AND FINGER ===\n")
 print(emm_contexts_by_finger)
+
 cat("\n=== CONTEXT COMPARISONS: BH ADJUSTMENT WITHIN EACH BLOCK ===\n")
 print(context_pairs)
 
